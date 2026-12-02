@@ -1,12 +1,19 @@
 # chatserver
 
-A small TCP chat server in Go, with a web dashboard next to it. No dependencies,
-just the standard library.
+A small chat server in Go, with TCP and WebSocket transports and a web
+dashboard next to them. No dependencies, just the standard library.
 
 I wrote this to practice the parts of Go I kept reading about but hadn't used
 together: raw TCP, framing, goroutines and channels, TLS, auth, rate limiting,
-and keeping allocations down. The code is meant to be read, and the `docs/`
-folder walks through each piece.
+WebSockets, and keeping allocations down. The code is meant to be read, and the
+`docs/` folder walks through each piece.
+
+## What's new
+
+This version adds a bidirectional WebSocket transport at `/ws`. The browser
+dashboard now uses WebSocket when it can send and receive chat messages, and
+falls back to the original Server-Sent Events stream at `/events` when it cannot
+open a socket. SSE is still there and still works on its own.
 
 ## Run it
 
@@ -25,15 +32,19 @@ QUIT
 Each line you type in `nc` is a command. If you send just `secret`, the server
 will ask for `AUTH secret`.
 
-Then open <http://localhost:8080/> to watch messages show up live.
+Then open <http://localhost:8080/>. The dashboard connects over WebSocket, asks
+for the token if auth is enabled, and lets you send messages from the browser.
+If the WebSocket cannot connect, it shows the read-only SSE feed instead.
 
 ## What's in here
 
 - TCP server with line-based framing and a hard size limit per line
+- bidirectional WebSocket transport at `/ws`, with a small RFC 6455
+  implementation and no external packages
 - rooms, broadcast, and a fixed-size history per room
 - token auth, per-client rate limiting, and input validation
 - TLS support, plus a small helper to generate a local cert
-- HTTP sidecar with health, metrics, and an SSE dashboard
+- HTTP sidecar with health, metrics, a WebSocket dashboard, and an SSE fallback
 - pooled buffers and bounded queues, with benchmarks to show the cost
 
 ## Commands
@@ -63,6 +74,33 @@ HELP              list commands
 QUIT              disconnect
 ```
 
+### WebSocket
+
+Connect to `ws://localhost:8080/ws` (`wss://` behind a TLS proxy). Send the same
+line commands as TCP, one per WebSocket text message. The server replies with
+JSON:
+
+```json
+{"type":"status","text":"ok: nick set to alice"}
+{"type":"event","time":"2026-12-03T12:00:00Z","kind":"message","room":"lobby","nick":"alice","text":"hi"}
+```
+
+A tiny browser client:
+
+```js
+const ws = new WebSocket('ws://localhost:8080/ws');
+ws.onopen = () => {
+  ws.send('AUTH secret');
+  ws.send('NICK alice');
+  ws.send('JOIN lobby');
+  ws.send('MSG hello from the browser');
+};
+ws.onmessage = (m) => console.log(JSON.parse(m.data));
+```
+
+`/events` remains a one-way SSE stream and is used automatically by the
+dashboard when WebSocket is unavailable.
+
 ## Configuration
 
 Everything is set through environment variables.
@@ -80,6 +118,7 @@ Everything is set through environment variables.
 | `CHAT_WRITE_TIMEOUT` | `10s` | Per-write deadline |
 | `CHAT_RATE` / `CHAT_RATE_BURST` | `5` / `10` | Per-client rate limit |
 | `CHAT_DEV` | `false` | Silence the auth warning and mount pprof |
+| `CHAT_WS_ORIGINS` | empty | Comma-separated WebSocket origins; empty means same-origin only |
 
 ## TLS
 
@@ -89,7 +128,9 @@ CHAT_TLS_CERT=cert.pem CHAT_TLS_KEY=key.pem CHAT_AUTH_TOKEN=secret make run
 openssl s_client -connect localhost:4000 -quiet
 ```
 
-The generated cert is for local testing only. Use a real CA in production.
+The generated cert is for local testing only. Use a real CA in production. It
+covers the TCP listener; the HTTP dashboard is plain HTTP here, so terminate TLS
+at a reverse proxy and use `wss://` if you expose WebSocket publicly.
 
 ## Docs
 
@@ -99,10 +140,11 @@ The generated cert is for local testing only. Use a real CA in production.
 - [Web](docs/03-web.md)
 - [Security](docs/04-security.md)
 - [Memory efficiency](docs/05-memory-efficiency.md)
+- [WebSockets](docs/06-websockets.md)
 
 ## If I keep going
 
 The obvious next steps are persistence (SQLite or Redis), real user accounts
 with hashed passwords, and a proper metrics dashboard instead of the raw text
-endpoint. A WebSocket transport would also be nice for the browser, since SSE
-only goes one way.
+endpoint. After that, WebSocket compression and proper TLS termination for the
+HTTP side would be the next transport improvements.

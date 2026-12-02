@@ -49,12 +49,29 @@ Writes go through a pooled `bufio.Writer`. `Write` fills an internal buffer and
 `Flush` actually sends it. Every write gets a deadline too, so a client that
 stops reading can't block a writer forever.
 
+## WebSocket transport
+
+The browser side does not use raw TCP: browsers only speak HTTP and WebSocket.
+`internal/ws` performs the HTTP upgrade and then gives the rest of the server a
+`net.Conn` that reads whole text messages. A message becomes one line, so the
+same `AUTH`, `NICK`, `JOIN`, and `MSG` commands work over both transports.
+
+The interesting networking difference is framing. TCP is a stream, while
+WebSocket gives you length-prefixed frames, masking, control frames, and a close
+handshake. That implementation lives in `internal/ws/conn.go`; the handshake and
+origin check live in `internal/ws/handshake.go`. See
+[WebSockets](06-websockets.md) for the details.
+
 ## TLS
 
 `internal/server/server.go` switches to `tls.Listen` when a cert and key are
 configured. A TLS connection still satisfies `net.Conn`, so nothing else in the
 code changes. We set `MinVersion: tls.VersionTLS12` so old protocol versions are
 refused. `make cert` generates a certificate you can use locally.
+
+The TCP listener is the only thing that reads `CHAT_TLS_CERT` and
+`CHAT_TLS_KEY`. The HTTP sidecar is plain HTTP in this project, so for a public
+deployment put it behind a TLS-terminating reverse proxy and use `wss://`.
 
 ## TCP keepalive
 

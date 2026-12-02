@@ -1,11 +1,13 @@
 # 02 - Concurrency
 
-Each connection gets two goroutines and a couple of channels. That's most of the
+Each chat connection gets two goroutines and a couple of channels. WebSocket
+connections add one more small goroutine for keepalive pings. That's most of the
 concurrency in the project.
 
 ## One goroutine per connection
 
-`server.Serve` starts a goroutine for every accepted connection:
+`server.serveConn` starts a goroutine for every accepted TCP or WebSocket
+connection:
 
 ```go
 go func(conn net.Conn) {
@@ -14,35 +16,50 @@ go func(conn net.Conn) {
 }(conn)
 ```
 
-Inside `serve`, a client runs two loops. `readLoop` reads commands and `writeLoop`
-writes replies. They don't share mutable state. They pass bytes through a
-channel, which is the whole idea behind the Go proverb:
+Inside `chat.Serve`, a client runs two loops. `readLoop` reads commands and
+`writeLoop` writes replies. They don't share mutable state. They pass bytes
+through a channel, which is the whole idea behind the Go proverb:
 
 > Do not communicate by sharing memory; share memory by communicating.
 
 ## Channels as queues
 
-The client has two channels:
+The session has two channels:
 
 ```go
-send chan []byte    // outgoing text
+send chan []byte    // outgoing bytes, already formatted for the transport
 quit chan struct{}  // closed to say "stop"
 ```
 
-`readLoop` and the hub put bytes on `send`, and `writeLoop` takes them off and
-writes them to the socket. Closing `quit` tells both loops to stop.
+`readLoop`, the hub, and command replies put bytes on `send`; `writeLoop` takes
+them off and writes them to the socket. Closing `quit` tells both loops to stop.
 
-`sendf` uses a `select` with a `default`, so it never blocks:
+`Session.Reply` uses a `select` with a `default`, so it never blocks:
 
 ```go
 select {
-case c.send <- []byte(s):
-case <-c.quit:
+case s.send <- s.codec.Status(text):
+case <-s.quit:
 default: // buffer is full, drop it
 }
 ```
 
 Dropping is on purpose. One slow client shouldn't be able to stall a busy room.
+
+## Same session, two transports
+
+`internal/chat` contains the auth, nickname, room, and command logic. A `Codec`
+decides how replies and events are formatted:
+
+- TCP uses `chat.TextCodec` and keeps the original line protocol.
+- WebSocket uses `chat.JSONCodec` and sends `{"type":"status",...}` or
+  `{"type":"event",...}` messages.
+
+The only transport-specific code left is the read/write loop around the
+connection. That is why adding WebSocket did not fork the chat rules: a browser
+and a `nc` client go through the same `Session.Handle`. The hub can also attach
+an `Encode` function to a client, which is how WebSocket clients get JSON while
+TCP clients keep plain text.
 
 ## The hub owns the shared state
 
@@ -77,11 +94,11 @@ a late call after shutdown returns instead of blocking forever.
 
 ## Fan-out and backpressure
 
-`dispatch` sends the formatted text to everyone in the room with a non-blocking
+`dispatch` sends the formatted event to everyone in the room with a non-blocking
 send. If a client's buffer is full, it gets collected and removed:
 
 ```go
-if !h.trySend(c, text) {
+if !h.trySend(c, encodeEvent(c, e, text)) {
     slow = append(slow, c)
 }
 // ...
@@ -100,6 +117,12 @@ without limit.
 shutdown, and loops check `ctx.Done()` so they can exit. The web handlers use
 `r.Context()`, which is cancelled when the browser disconnects, so SSE streams
 stop on their own.
+
+A hijacked WebSocket is no longer managed by `net/http`'s request context, so
+its session uses the chat server's context and is closed through the shared
+connection list during shutdown. The TCP accept loop and the WebSocket handler
+both feed the same `WaitGroup`, which means a slow WebSocket writer doesn't get
+left behind when the process exits.
 
 ## WaitGroup
 

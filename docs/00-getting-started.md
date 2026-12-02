@@ -2,8 +2,9 @@
 
 A short tour of the project, how to run it, and where to start reading.
 
-It's a TCP chat server with a small HTTP sidecar. Everything uses the Go
-standard library, so once Go is installed you can build it offline.
+It's a chat server with TCP and WebSocket transports and a small HTTP sidecar.
+Everything uses the Go standard library, so once Go is installed you can build
+it offline.
 
 ## What you need
 
@@ -20,9 +21,11 @@ internal/config    settings from environment variables
 internal/protocol  line framing and command parsing
 internal/bufpool   sync.Pool of bufio readers and writers
 internal/hub       rooms, broadcast, history, stats (one goroutine)
-internal/server    TCP listener and per-connection loops
+internal/chat      shared auth, commands, read/write loops
+internal/server    connection lifecycle, TCP listener, WebSocket handler
+internal/ws        small RFC 6455 handshake and frame implementation
 internal/security  auth, rate limiting, validation
-internal/web       health, metrics, SSE dashboard
+internal/web       health, metrics, dashboard, SSE and /ws routing
 docs               these notes
 ```
 
@@ -56,8 +59,10 @@ QUIT
 If you paste only the token, the server will tell you it wants `AUTH <token>`.
 That tripped me up the first time.
 
-Open <http://localhost:8080/> in a browser to watch the same messages arrive on
-the dashboard.
+Open <http://localhost:8080/> in a browser. The dashboard tries WebSocket first,
+so it can both show messages and send them. If the socket fails, it falls back
+to the read-only SSE stream at `/events`. With `CHAT_AUTH_TOKEN` set, enter the
+token in the dashboard and press Connect.
 
 ## How the program starts
 
@@ -78,10 +83,12 @@ If you're new to Go, this order worked for me:
 1. `internal/protocol/frame.go`: pure functions, easy to test
 2. `internal/hub/ring.go`: a small fixed-size data structure
 3. `internal/hub/hub.go`: channels and one owner of shared state
-4. `internal/server/client.go`: the life of one connection
-5. `internal/server/server.go`: accept loop and shutdown
-6. `internal/web/web.go`: HTTP handlers
-7. `internal/security`: small helpers you can read in one sitting
+4. `internal/chat/session.go`: command handling with no transport knowledge
+5. `internal/chat/serve.go`: the read/write loops shared by TCP and WebSocket
+6. `internal/server/server.go`: connection lifecycle and shutdown
+7. `internal/ws`: handshake and framing (read `handshake.go`, then `conn.go`)
+8. `internal/web/web.go`: HTTP handlers and the dashboard
+9. `internal/security`: small helpers you can read in one sitting
 
 ## Everyday commands
 

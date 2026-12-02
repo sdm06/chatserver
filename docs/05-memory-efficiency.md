@@ -5,9 +5,9 @@ a ceiling on every queue, and measure instead of guessing.
 
 ## Reusing buffers
 
-Every connection needs a `bufio.Reader` and a `bufio.Writer`, each with a 4 KiB
-buffer. Allocating them per connection is fine at low load but creates a lot of
-garbage when connections churn.
+Every connection, TCP or WebSocket, needs a `bufio.Reader` and a `bufio.Writer`,
+each with a 4 KiB buffer. Allocating them per connection is fine at low load but
+creates a lot of garbage when connections churn.
 
 `internal/bufpool` keeps them in a `sync.Pool`:
 
@@ -45,14 +45,28 @@ Every channel here has a size or a drop policy:
 - hub broadcast requests: buffered at 256, and senders wait for fan-out so
   ordering stays correct
 - SSE subscriber buffers: 64 events, then events are dropped
+- WebSocket messages: each frame and each complete fragmented message is capped
+  by `CHAT_MAX_FRAME`
+- WebSocket write queues: the same 64-message per-client `send` buffer as TCP
 
-A slow consumer can't make the server allocate without limit.
+A slow consumer can't make the server allocate without limit. A WebSocket
+client that stops reading is evicted just like a slow TCP client.
 
 ## Zero-copy reads
 
 `bufio.Reader.ReadSlice` returns a slice that aliases the reader's internal
 buffer. It doesn't allocate per line. We parse it immediately, and `Parse` copies
 only the command name and arguments. The raw slice is never stored.
+
+The WebSocket path is different: a frame carries its own length, so the parser
+has to allocate a payload buffer before it can unmask the bytes. That allocation
+is bounded by `CHAT_MAX_FRAME`, and a fragmented message is checked against the
+same cap before it grows. After the payload is unmasked, the shared read loop
+hands it to the same `protocol.Parse` used by TCP.
+
+JSON replies allocate too, because `encoding/json` builds a new byte slice.
+Again, the size is bounded by the chat limits and the connection's send queue,
+so a client cannot turn that into unbounded growth.
 
 ## Preallocate when you know the size
 

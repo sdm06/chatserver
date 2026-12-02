@@ -3,7 +3,9 @@
 The HTTP side is small on purpose. It's there to show that the same events that
 go to TCP clients can also feed a browser.
 
-Everything lives in `internal/web/web.go` and uses `net/http` only.
+Routing and the dashboard live in `internal/web/web.go`. The WebSocket
+handshake and framing live in `internal/ws`, and command handling is shared with
+TCP through `internal/chat`.
 
 ## Handlers
 
@@ -19,6 +21,7 @@ func(w http.ResponseWriter, r *http.Request)
 mux.HandleFunc("/healthz", s.health)
 mux.HandleFunc("/metrics", s.metrics)
 mux.HandleFunc("/events", s.events)
+mux.HandleFunc("/ws", s.wsHandler)
 mux.HandleFunc("/", s.dashboard)
 ```
 
@@ -48,8 +51,10 @@ during dispatch.
 
 ## Server-Sent Events
 
-WebSockets need extra libraries and handshake code. SSE is just an HTTP response
-that stays open and keeps sending lines like this:
+SSE is one-way: the server pushes events, and the browser cannot send anything
+back over the stream. It is still useful as a lightweight read-only feed, and it
+is the fallback when WebSocket cannot connect. SSE is just an HTTP response that
+stays open and keeps sending lines like this:
 
 ```
 data: {"kind":"message","room":"lobby","nick":"alice","text":"hi"}
@@ -79,11 +84,44 @@ A few gotchas:
 - If a subscriber's channel is full, the hub drops events for that subscriber
   instead of blocking the whole server.
 
+## WebSocket
+
+`/ws` upgrades the HTTP connection and then runs a normal chat session. The
+browser sends the same line commands as TCP (`AUTH`, `NICK`, `JOIN`, `MSG`), and
+the server replies with JSON:
+
+```json
+{"type":"status","text":"ok: nick set to alice"}
+{"type":"event","time":"...","kind":"message","room":"lobby","nick":"alice","text":"hi"}
+```
+
+The pieces:
+
+1. `internal/ws.Upgrade` validates the handshake, computes
+   `Sec-WebSocket-Accept`, and calls `http.Hijacker.Hijack()`.
+2. The returned `ws.Conn` implements `net.Conn`. Its `Read` turns each text
+   message into a line, so `protocol.ReadLine` works unchanged.
+3. `server.Server.WebSocket` hands that connection to the same `serveConn` path
+   used by the TCP accept loop. This keeps `CHAT_MAX_CLIENTS`, shutdown, and
+   connection tracking in one place.
+4. The chat session uses `chat.JSONCodec`, while TCP keeps `chat.TextCodec`.
+
+The implementation is standard library only. `crypto/sha1` is required by the
+WebSocket handshake; it is not being used as a password hash. Frame parsing,
+masking, ping/pong, fragmentation, and the close handshake are in
+`internal/ws/conn.go`. See [WebSockets](06-websockets.md) for a deeper walk
+through the protocol.
+
+`CHAT_WS_ORIGINS` is an optional comma-separated allowlist. With it unset, a
+browser connection must come from the same host that served the page.
+
 ## Dashboard
 
-`/` serves a tiny HTML page. Its script opens `new EventSource('/events')` and
-appends each event to the page. That's all it does. The point is to show the
-events flowing, not to build a polished UI.
+`/` serves a small HTML page with a log and a message box. On load it opens
+`new WebSocket(... '/ws')`, then sends its nick and room. Status messages and
+room events are appended to the log. If the socket fails, the page opens
+`new EventSource('/events')` instead and becomes read-only. The point is to show
+both transports, not to build a polished UI.
 
 ## pprof in dev
 
