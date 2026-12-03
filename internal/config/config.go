@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -22,6 +23,7 @@ type Config struct {
 	RatePerSecond float64
 	RateBurst     int
 	Dev           bool
+	WSOrigins     []string
 }
 
 // Load reads the environment and applies safe defaults.
@@ -40,6 +42,7 @@ func Load() Config {
 		RatePerSecond: envFloat("CHAT_RATE", 5),
 		RateBurst:     envInt("CHAT_RATE_BURST", 10),
 		Dev:           envBool("CHAT_DEV", false),
+		WSOrigins:     envList("CHAT_WS_ORIGINS"),
 	}
 	c.MaxFrame = clamp(c.MaxFrame, 512, 4096)
 	c.MaxClients = clamp(c.MaxClients, 1, 1_000_000)
@@ -91,6 +94,21 @@ func envBool(key string, def bool) bool {
 		}
 	}
 	return def
+}
+
+func envList(key string) []string {
+	v := os.Getenv(key)
+	if v == "" {
+		return nil
+	}
+	parts := strings.Split(v, ",")
+	out := make([]string, 0, len(parts))
+	for _, part := range parts {
+		if part = strings.TrimSpace(part); part != "" {
+			out = append(out, part)
+		}
+	}
+	return out
 }
 
 func clamp(v, lo, hi int) int {

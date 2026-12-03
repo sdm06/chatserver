@@ -6,15 +6,21 @@ import (
 	"time"
 )
 
-// Client is the hub's handle on one connected chat client. The hub only reads
-// Nick/Room once, at Register time, and never touches them again, which keeps
-// the connection goroutine free to mutate its own state.
+// Client is the hub's handle on one connected chat client. The hub reads
+// Nick/Room at Register time and never touches them again, which keeps the
+// connection goroutine free to mutate its own state.
+//
+// Encode is optional. When set, the hub calls it for each event instead of using
+// the default text line. The WebSocket transport uses it to send JSON while TCP
+// clients keep receiving plain text. Set Encode before Register and leave it
+// alone afterwards.
 type Client struct {
-	ID    string
-	Nick  string
-	Room  string
-	Send  chan []byte
-	Close func()
+	ID     string
+	Nick   string
+	Room   string
+	Send   chan []byte
+	Close  func()
+	Encode func(Event) []byte
 }
 
 // Event is a single thing that happened in a room. It is rendered as text for
@@ -217,7 +223,7 @@ func (h *Hub) add(c *Client) {
 		h.history[room] = NewRing(h.historySize)
 	}
 	for _, e := range h.history[room].Snapshot() {
-		h.trySend(c, formatEvent(e))
+		h.trySend(c, encodeEvent(c, e, formatEvent(e)))
 	}
 	h.dispatch(Event{Time: time.Now(), Kind: "join", Room: room, Nick: nick})
 }
@@ -249,7 +255,7 @@ func (h *Hub) dispatch(e Event) {
 
 	var slow []*Client
 	for c := range h.rooms[e.Room] {
-		if !h.trySend(c, text) {
+		if !h.trySend(c, encodeEvent(c, e, text)) {
 			slow = append(slow, c)
 		}
 	}
@@ -303,6 +309,15 @@ func (h *Hub) shutdown() {
 	h.rooms = make(map[string]map[*Client]struct{})
 	h.members = make(map[*Client]member)
 	h.subs = make(map[chan Event]struct{})
+}
+
+// encodeEvent lets a client override the default text format without making
+// every other client pay for the extra encoding.
+func encodeEvent(c *Client, e Event, text []byte) []byte {
+	if c.Encode != nil {
+		return c.Encode(e)
+	}
+	return text
 }
 
 func formatEvent(e Event) []byte {

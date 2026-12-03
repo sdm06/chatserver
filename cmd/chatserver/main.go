@@ -39,7 +39,7 @@ func main() {
 
 	httpServer := &http.Server{
 		Addr:              cfg.HTTPAddr,
-		Handler:           web.New(h, cfg, log).Handler(),
+		Handler:           web.New(h, cfg, log, srv.WebSocket).Handler(),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	go func() {

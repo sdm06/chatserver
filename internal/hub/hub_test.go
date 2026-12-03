@@ -79,6 +79,28 @@ func TestHubSubscribe(t *testing.T) {
 	}
 }
 
+func TestHubCustomEncoder(t *testing.T) {
+	h := startHub(t)
+	send := make(chan []byte, 8)
+	c := &Client{
+		ID:   "1",
+		Nick: "alice",
+		Room: "lobby",
+		Send: send,
+		Encode: func(e Event) []byte {
+			return []byte("json:" + e.Kind + ":" + e.Text)
+		},
+	}
+	h.Register(c)
+	if got := recv(t, send); got != "json:join:" {
+		t.Fatalf("join = %q", got)
+	}
+	h.Broadcast(Event{Kind: "message", Room: "lobby", Nick: "alice", Text: "hi"})
+	if got := recv(t, send); got != "json:message:hi" {
+		t.Fatalf("message = %q", got)
+	}
+}
+
 func TestHubSlowClientEvicted(t *testing.T) {
 	h := startHub(t)
 	send := make(chan []byte) // unbuffered, never drained

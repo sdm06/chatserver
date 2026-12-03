@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"example.com/chatserver/internal/chat"
 	"example.com/chatserver/internal/config"
 	"example.com/chatserver/internal/hub"
 )
@@ -85,22 +86,37 @@ func (s *Server) Serve() error {
 			}
 			return err
 		}
-		if int(s.clients.Load()) >= s.cfg.MaxClients {
-			conn.Close()
-			s.log.Warn("rejected connection: max clients reached", "remote", conn.RemoteAddr())
-			continue
-		}
-		s.clients.Add(1)
-		s.wg.Add(1)
-		s.conns.Store(conn, struct{}{})
-		go func(conn net.Conn) {
-			defer s.wg.Done()
-			defer s.clients.Add(-1)
-			defer s.conns.Delete(conn)
-			c := newClient(conn, s.cfg, s.hub, s.log)
-			c.serve(s.ctx)
-		}(conn)
+		s.serveConn(conn, chat.TextCodec)
 	}
+}
+
+// atCapacity reports whether the connection limit has been reached.
+func (s *Server) atCapacity() bool {
+	return int(s.clients.Load()) >= s.cfg.MaxClients
+}
+
+// serveConn starts a connection loop and tracks it for shutdown. It returns
+// false when the connection was rejected because the server is full.
+//
+// Both the TCP accept loop and the WebSocket handler use this path, so the
+// connection limit and graceful shutdown cover both transports.
+func (s *Server) serveConn(conn net.Conn, codec chat.Codec) bool {
+	if s.atCapacity() {
+		conn.Close()
+		s.log.Warn("rejected connection: max clients reached", "remote", conn.RemoteAddr())
+		return false
+	}
+	s.clients.Add(1)
+	s.wg.Add(1)
+	s.conns.Store(conn, struct{}{})
+	go func(conn net.Conn) {
+		defer s.wg.Done()
+		defer s.clients.Add(-1)
+		defer s.conns.Delete(conn)
+		c := newClient(conn, s.cfg, s.hub, codec)
+		c.serve(s.ctx)
+	}(conn)
+	return true
 }
 
 // Shutdown stops accepting, closes live connections, and waits for goroutines.
